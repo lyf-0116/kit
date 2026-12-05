@@ -153,6 +153,10 @@ function action_json(data, init) {
 }
 
 /**
+ * Whether this request should be handled as a form action POST. A POST to a
+ * page without actions reaches `render_page` only when no sibling endpoint can
+ * handle it (see `respond.js`), and surfaces as a 405 via `handle_action_request`.
+ *
  * @param {RequestEvent} event
  */
 export function is_action_request(event) {

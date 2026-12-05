@@ -9,11 +9,17 @@ import {
 	with_request_store
 } from '@sveltejs/kit/internal/server';
 import { base, app_dir } from '#app/paths';
-import { is_endpoint_request, render_endpoint } from './endpoint.js';
+import { ENDPOINT_METHODS } from '../../constants.js';
+import { is_endpoint_request, prefers_endpoint, render_endpoint } from './endpoint.js';
 import { render_page } from './page/index.js';
 import { render_response } from './page/render.js';
 import { get_self_origin, is_csrf_forbidden, is_remote_forbidden } from './csrf.js';
-import { has_prerendered_path, method_not_allowed, redirect_response } from './utils.js';
+import {
+	allowed_methods,
+	has_prerendered_path,
+	method_not_allowed,
+	redirect_response
+} from './utils.js';
 import {
 	decode_pathname,
 	disable_search,
@@ -82,6 +88,38 @@ const non_html_fetch_destinations = new Set([
 const page_methods = new Set(['GET', 'HEAD', 'POST']);
 
 const allowed_page_methods = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// page methods keep their traditional `Allow` order, followed by any methods
+// only available on a sibling `+server.js` endpoint
+const allow_method_order = [...new Set(['GET', 'HEAD', 'OPTIONS', 'POST', ...ENDPOINT_METHODS])];
+
+/**
+ * The methods advertised in the `Allow` header for a route that renders a page.
+ * When the route also has a sibling `+server.js` endpoint, its handlers are
+ * advertised too, so OPTIONS responses and 405 responses stay in sync and a
+ * client retrying with an allowed method doesn't hit another 405.
+ *
+ * @param {import('types').PageNodeIndexes} page
+ * @param {import('types').SSREndpoint | undefined} endpoint
+ * @returns {Promise<string[]>}
+ */
+async function get_route_allowed_methods(page, endpoint) {
+	/** @type {Set<string>} */
+	const methods = new Set(allowed_page_methods);
+
+	const node = await manifest.nodes[page.leaf]();
+	if (node?.server?.actions) {
+		methods.add('POST');
+	}
+
+	if (endpoint) {
+		for (const method of allowed_methods(endpoint)) {
+			methods.add(method);
+		}
+	}
+
+	return allow_method_order.filter((method) => methods.has(method));
+}
 
 export const respond = propagate_context(internal_respond);
 
@@ -677,38 +715,58 @@ export async function internal_respond(request, state) {
 				if (is_data_request) {
 					response = await render_data(event, state, route, invalidated_data_nodes, trailing_slash);
 				} else {
-					let endpoint;
-					if (
-						route.endpoint &&
-						(!route.page || (!state.prerendering && is_endpoint_request(event)))
-					) {
-						endpoint = await route.endpoint();
+					// the endpoint module, loaded whenever it exists (outside prerendering)
+					// so its handlers can also be advertised in the page's `Allow` header
+					const endpoint =
+						route.endpoint && (!route.page || !state.prerendering)
+							? await route.endpoint()
+							: undefined;
 
-						// Prefer rendering the page if the endpoint can't handle this GET, HEAD, or POST request
-						if (route.page && (method === 'GET' || method === 'HEAD' || method === 'POST')) {
+					/** @type {import('types').SSREndpoint | undefined} */
+					let endpoint_handler;
+
+					if (endpoint && (!route.page || method !== 'OPTIONS')) {
+						if (!route.page) {
+							endpoint_handler = endpoint;
+						} else if (method === 'GET' || method === 'HEAD' || method === 'POST') {
+							// the endpoint can only win over the page if it handles this method
 							const endpoint_can_handle =
 								method === 'POST'
 									? !!(endpoint.POST || endpoint.fallback)
 									: !!(endpoint.GET || endpoint.fallback || (method === 'HEAD' && endpoint.HEAD));
+
 							if (!endpoint_can_handle) {
-								endpoint = undefined;
+								// fall through to the page
+							} else if (method === 'POST') {
+								const node = await manifest.nodes[route.page.leaf]();
+								const has_actions = !!node?.server?.actions;
+
+								// endpoint without actions: the POST belongs to the endpoint,
+								// even for no-JS `text/html` form submissions
+								// endpoint plus actions: let Accept and the use:enhance header decide
+								if (!has_actions || prefers_endpoint(event)) {
+									endpoint_handler = endpoint;
+								}
+							} else if (is_endpoint_request(event)) {
+								// GET/HEAD: keep the existing content negotiation
+								endpoint_handler = endpoint;
 							}
+						} else {
+							// methods that only apply to endpoints
+							endpoint_handler = endpoint;
 						}
 					}
 
-					if (endpoint) {
-						response = await render_endpoint(event, state, endpoint);
+					if (endpoint_handler) {
+						response = await render_endpoint(event, state, endpoint_handler);
 					} else if (route.page) {
 						if (!page_nodes) {
 							throw new Error('page_nodes not found. This should never happen');
 						} else if (page_methods.has(method)) {
 							response = await render_page(event, state, route.page, page_nodes, resolve_opts);
 						} else {
-							const allowed_methods = new Set(allowed_page_methods);
-							const node = await manifest.nodes[route.page.leaf]();
-							if (node?.server?.actions) {
-								allowed_methods.add('POST');
-							}
+							// OPTIONS and 405 share the same source for their Allow header
+							const allowed = await get_route_allowed_methods(route.page, endpoint);
 
 							if (method === 'OPTIONS') {
 								// This will deny CORS preflight requests implicitly because we don't
@@ -716,12 +774,11 @@ export async function internal_respond(request, state) {
 								response = new Response(null, {
 									status: 204,
 									headers: {
-										allow: [...allowed_methods].join(', ')
+										allow: allowed.join(', ')
 									}
 								});
 							} else {
-								const mod = Object.fromEntries([...allowed_methods].map((m) => [m, true]));
-								response = method_not_allowed(mod, method);
+								response = method_not_allowed({}, method, allowed);
 							}
 						}
 					} else {

@@ -56,6 +56,21 @@ test.describe('Errors', () => {
 });
 
 test.describe('Routing', () => {
+	test('no-JS form POST is handled by the sibling +server.js when the page has no actions', async ({
+		page
+	}) => {
+		await page.goto('/routing/endpoint-post-no-action');
+
+		await Promise.all([
+			page.waitForResponse((response) =>
+				response.url().includes('/routing/endpoint-post-no-action')
+			),
+			page.click('button[type="submit"]')
+		]);
+
+		await expect(page.locator('body')).toHaveText('endpoint POST');
+	});
+
 	test('Vite trailing slash redirect for prerendered pages retains URL query string', async ({
 		request
 	}) => {

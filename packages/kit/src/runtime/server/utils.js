@@ -6,14 +6,16 @@ import * as e from '../../messages/server-errors.js';
 /**
  * @param {Partial<Record<import('types').HttpMethod, any>>} mod
  * @param {import('types').HttpMethod} method
+ * @param {string[]} [allow] The methods to advertise in the `Allow` header,
+ * in the order they should appear. Defaults to the methods exported by `mod`.
  */
-export function method_not_allowed(mod, method) {
+export function method_not_allowed(mod, method, allow = allowed_methods(mod)) {
 	return text(`${method} method not allowed`, {
 		status: 405,
 		headers: {
 			// https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/405
 			// "The server must generate an Allow header field in a 405 status code response"
-			allow: allowed_methods(mod).join(', ')
+			allow: allow.join(', ')
 		}
 	});
 }

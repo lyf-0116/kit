@@ -21,7 +21,8 @@ function create_event(search = '') {
 				body: ''
 			}),
 			url: new URL(`http://localhost/a${search}`),
-			route: { id: '/a' }
+			route: { id: '/a' },
+			setHeaders: () => {}
 		})
 	);
 }
@@ -35,6 +36,28 @@ test('action locations with leading double slashes remain same-origin', () => {
 	expect(destination.origin).toBe(url.origin);
 	expect(destination.pathname).toBe(url.pathname);
 	expect(destination.search).toBe('?foo=bar');
+});
+
+test('a POST to a page without actions is a 405 rather than an action call', async () => {
+	const headers = new Headers();
+	const event = /** @type {RequestEvent} */ (
+		/** @type {unknown} */ ({
+			...create_event(),
+			route: { id: '/a' },
+			setHeaders: (/** @type {Record<string, string>} */ next) => {
+				for (const [key, value] of Object.entries(next)) {
+					headers.set(key, value);
+				}
+			}
+		})
+	);
+
+	const result = await handle_action_request(event, state, undefined);
+
+	expect(result.type).toBe('error');
+	const error = /** @type {{ status: number }} */ (result).error;
+	expect(error.status).toBe(405);
+	expect(headers.get('allow')).toBe('GET');
 });
 
 test('returns an error result, rather than throwing, when an action throws fail()', async () => {

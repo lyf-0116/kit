@@ -396,10 +396,11 @@ export async function fallback({ request }) {
 
 ### Content negotiation
 
-`+server.js` files can be placed in the same directory as `+page` files, allowing the same route to be either a page or an API endpoint. To determine which, SvelteKit applies the following rules:
+`+server.js` files can be placed in the same directory as `+page` files, allowing the same route to be either a page or an API endpoint. Which one handles a request is determined by what each route exports:
 
-- `PUT`/`PATCH`/`DELETE`/`OPTIONS`/`QUERY` requests are always handled by `+server.js` since they do not apply to pages
-- `GET`/`POST`/`HEAD` requests are treated as page requests if the `accept` header prioritises `text/html` (in other words, it's a browser page request), else they are handled by `+server.js`.
+- `PUT`/`PATCH`/`DELETE`/`QUERY` requests are always handled by `+server.js` since they do not apply to pages. On a route with a sibling `+page`, `OPTIONS` is answered with a `204` whose `Allow` header combines the page and endpoint methods
+- If only one of the page or the endpoint can handle a `GET`/`HEAD`/`POST` request, that one handles it. In particular, a no-JS `<form method="POST">` submission (which sends `accept: text/html`) is handled by a `POST` handler in `+server.js` when the page has no [form actions](form-actions)
+- If both can handle the request — a `POST` handler in `+server.js` alongside page actions, or a `GET`/`HEAD` handler alongside a page — content negotiation decides: requests whose `accept` header prioritises `text/html` (in other words, browser page requests) are treated as page requests, all others are handled by `+server.js`. Forms using [`use:enhance`](form-actions#progressive-enhancement) always target the page actions, identified by their `x-sveltekit-action` header
 - Responses to `GET` requests will include a `Vary: Accept` header, so that proxies and browsers cache HTML and JSON responses separately.
 
 ## $types

@@ -875,6 +875,76 @@ describe('Routing', () => {
 		expect(response.status).toBe(200);
 		expect((await response.json()).type).toBe('success');
 	});
+
+	test('no-JS form POST hits sibling endpoint when the page has no actions', async () => {
+		// a no-JS form submission sends `Accept: text/html`
+		const response = await get('/routing/endpoint-post-no-action', {
+			method: 'POST',
+			body: new URLSearchParams(),
+			headers: {
+				accept: 'text/html',
+				origin
+			}
+		});
+
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe('endpoint POST');
+	});
+
+	test('endpoint with no actions handles POST regardless of Accept header', async () => {
+		for (const accept of ['*/*', 'application/json', 'text/html,application/xhtml+xml']) {
+			const response = await get('/routing/endpoint-post-no-action', {
+				method: 'POST',
+				body: new URLSearchParams(),
+				headers: { accept, origin }
+			});
+
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe('endpoint POST');
+		}
+	});
+
+	test('OPTIONS for a page with sibling endpoint advertises every allowed method', async () => {
+		const options = await get('/routing/endpoint-post-no-action', { method: 'OPTIONS' });
+
+		expect(options.status).toBe(204);
+		expect(options.headers.get('allow')).toBe('GET, HEAD, OPTIONS, POST');
+	});
+
+	test('405 from the endpoint advertises its own handlers in the Allow header', async () => {
+		const response = await get('/routing/endpoint-post-no-action', {
+			method: 'DELETE',
+			headers: { origin }
+		});
+
+		expect(response.status).toBe(405);
+		expect(response.headers.get('allow')).toBe('GET, POST, HEAD');
+	});
+
+	test('405 for a page without actions or sibling POST handler does not advertise POST', async () => {
+		const response = await get('/load', {
+			method: 'DELETE',
+			headers: { origin }
+		});
+
+		expect(response.status).toBe(405);
+		expect(response.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+	});
+
+	test('OPTIONS and 405 share the same Allow header for a page-only route', async () => {
+		const options = await get('/load', { method: 'OPTIONS' });
+
+		expect(options.status).toBe(204);
+		expect(options.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+
+		const response = await get('/load', {
+			method: 'DELETE',
+			headers: { origin }
+		});
+
+		expect(response.status).toBe(405);
+		expect(response.headers.get('allow')).toBe(options.headers.get('allow'));
+	});
 });
 
 describe('Shadowed pages', () => {

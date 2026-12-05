@@ -112,17 +112,38 @@ export async function render_endpoint(event, state, mod) {
  * @param {import('@sveltejs/kit').RequestEvent} event
  */
 export function is_endpoint_request(event) {
-	const { method, headers } = event.request;
+	const { method } = event.request;
 
 	// These methods exist exclusively for endpoints
 	if (ENDPOINT_METHODS.includes(method) && !PAGE_METHODS.includes(method)) {
 		return true;
 	}
 
-	// use:enhance uses a custom header to disambiguate
-	if (method === 'POST' && headers.get('x-sveltekit-action') === 'true') return false;
+	// GET/POST requests may be for endpoints or pages
+	return prefers_endpoint(event);
+}
 
-	// GET/POST requests may be for endpoints or pages. We prefer endpoints if this isn't a text/html request
+/**
+ * Whether a GET/HEAD/POST request that isn't exclusively an endpoint or action
+ * request should be handled by the sibling `+server.js` endpoint based on the
+ * `Accept` header. Non-`text/html` requests prefer the endpoint; `use:enhance`
+ * POST requests are identified separately via the `x-sveltekit-action` header.
+ *
+ * This only participates in routing when a route exports both a page and an
+ * endpoint, and both are able to handle the request — see `respond.js`.
+ *
+ * @param {import('@sveltejs/kit').RequestEvent} event
+ */
+export function prefers_endpoint(event) {
+	// use:enhance uses a custom header to disambiguate
+	if (
+		event.request.method === 'POST' &&
+		event.request.headers.get('x-sveltekit-action') === 'true'
+	) {
+		return false;
+	}
+
+	// we prefer endpoints if this isn't a text/html request
 	const accept = event.request.headers.get('accept') ?? '*/*';
 	return negotiate(accept, ['*', 'text/html']) !== 'text/html';
 }
