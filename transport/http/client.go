@@ -139,6 +139,12 @@ func (c Client) Endpoint() endpoint.Endpoint {
 
 		response, err := c.dec(ctx, resp)
 		if err != nil {
+			// A buffered stream hands ownership of the body to the caller,
+			// but if decoding failed there is no caller to close it: close
+			// (and cancel) here so the connection is returned to the pool.
+			if c.bufferedStream {
+				resp.Body.Close()
+			}
 			return nil, err
 		}
 

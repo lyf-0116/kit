@@ -3,6 +3,7 @@ package http_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +151,66 @@ func TestHTTPClientBufferedStream(t *testing.T) {
 		t.Errorf("want %q, have %q", want, have)
 	}
 }
+
+func TestHTTPClientBufferedStreamDecodeErrorClosesBody(t *testing.T) {
+	var (
+		testbody = "testbody"
+		encode   = func(context.Context, *http.Request, interface{}) error { return nil }
+		decode   = func(context.Context, *http.Response) (interface{}, error) {
+			return nil, errors.New("decode failure")
+		}
+		closed = make(chan struct{}, 1)
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(testbody))
+	}))
+	defer server.Close()
+
+	roundTripper := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body = &closeTrackingReadCloser{ReadCloser: resp.Body, closed: closed}
+		return resp, nil
+	})
+
+	client := httptransport.NewClient(
+		"GET",
+		mustParse(server.URL),
+		encode,
+		decode,
+		httptransport.BufferedStream(true),
+		httptransport.SetClient(&http.Client{Transport: roundTripper}),
+	)
+
+	if _, err := client.Endpoint()(context.Background(), struct{}{}); err == nil {
+		t.Fatal("expected decode error, got none")
+	}
+
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("response body was not closed after buffered-stream decode failure")
+	}
+}
+
+type closeTrackingReadCloser struct {
+	io.ReadCloser
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *closeTrackingReadCloser) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.ReadCloser.Close()
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestClientFinalizer(t *testing.T) {
 	var (
