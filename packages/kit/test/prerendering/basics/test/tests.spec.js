@@ -307,10 +307,35 @@ test('crawls pages whose content-type has a charset parameter', () => {
 test('identifies missing ids', () => {
 	const missing_ids_file = fileURLToPath(new URL('../missing_ids/index.jsonl', import.meta.url));
 	const missing_ids_content = fs.readFileSync(missing_ids_file, 'utf-8');
+	/** @type {Array<{ id: string, message: string }>} */
 	const missing_ids = JSON.parse(`[${missing_ids_content.slice(0, -1)}]`);
-	expect(missing_ids).toEqual([{ id: 'missing-id', message: expect.any(String) }]);
+	expect(missing_ids.map(({ id }) => id).sort()).toEqual(['also-missing', 'missing', 'missing-id']);
 	// custom handlers receive the full diagnostic
-	expect(missing_ids[0].message).toContainKitDiagnostic('prerender_missing_id', {
-		contains: ['/missing-id#missing-id', 'id="missing-id"']
-	});
+	for (const { id, message } of missing_ids) {
+		expect(message).toContainKitDiagnostic('prerender_missing_id', {
+			contains: [`#${id}`, `id="${id}"`]
+		});
+	}
+});
+
+test('checks fragment links regardless of trailing slash', () => {
+	const missing_ids_file = fileURLToPath(new URL('../missing_ids/index.jsonl', import.meta.url));
+	const missing_ids_content = fs.readFileSync(missing_ids_file, 'utf-8');
+	/** @type {Array<{ id: string, message: string }>} */
+	const missing_ids = JSON.parse(`[${missing_ids_content.slice(0, -1)}]`);
+
+	// `/trailing-slash/hash-target` is prerendered at `/trailing-slash/hash-target/` —
+	// fragment links to either variant must be checked against the same page
+	const entry = missing_ids.find(({ id }) => id === 'missing');
+	expect(entry?.message).toContain('/trailing-slash/hash-target#missing');
+	expect(entry?.message).toContain('/hash-links');
+});
+
+test('does not report routes as unseen when a different path maps to the same file', () => {
+	// `/collision` and `/collision.html` are different routes whose pages both map to
+	// `collision.html` — both were prerendered, so neither may be reported as unseen
+	const unseen_routes_file = fileURLToPath(
+		new URL('../unseen_routes/index.jsonl', import.meta.url)
+	);
+	expect(fs.existsSync(unseen_routes_file)).toBe(false);
 });

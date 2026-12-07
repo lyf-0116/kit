@@ -4,7 +4,7 @@
 	"version": "0.0.2-next.0",
 	"scripts": {
 		"dev": "vite dev",
-		"build": "rm -rf ./missing_ids && mkdir ./missing_ids && vite build",
+		"build": "rm -rf ./missing_ids ./unseen_routes && mkdir ./missing_ids && mkdir ./unseen_routes && vite build",
 		"preview": "vite preview",
 		"check": "svelte-kit sync && node node_modules/@typescript/native/bin/tsc && svelte-check --tsgo --incremental",
 		"test": "pnpm test:build",

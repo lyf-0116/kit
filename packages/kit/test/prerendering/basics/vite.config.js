@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '../../../../adapter-static/index.js';
@@ -25,9 +25,16 @@ const config = {
 			prerender: {
 				handleHttpError: 'warn',
 				handleMissingId: ({ id, message }) => {
-					writeFileSync(
+					appendFileSync(
 						'./missing_ids/index.jsonl',
 						JSON.stringify({ id, message }) + ',',
+						'utf-8'
+					);
+				},
+				handleUnseenRoutes: ({ routes, message }) => {
+					appendFileSync(
+						'./unseen_routes/index.jsonl',
+						JSON.stringify({ routes, message }) + ',',
 						'utf-8'
 					);
 				}

@@ -33,6 +33,15 @@ export default forked(import.meta.url, prerender);
 const SPECIAL_HASHLINKS = new Set(['', 'top']);
 
 /**
+ * Normalise the path portion of a fragment link so that links to `/foo` and `/foo/`
+ * are checked against the same page — one typically redirects to the other
+ * @param {string} path
+ */
+function normalise_hashlink_path(path) {
+	return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+/**
  * @param {{
  *   hash: boolean;
  *   out: string;
@@ -494,7 +503,10 @@ async function prerender({
 				handle_invalid_url({ href, referrer: decoded });
 			}
 
-			actual_hashlinks.set(decoded, new Set(ids));
+			const hashlink_path = normalise_hashlink_path(decoded);
+			const actual = actual_hashlinks.get(hashlink_path) ?? new Set();
+			for (const id of ids) actual.add(id);
+			actual_hashlinks.set(hashlink_path, actual);
 
 			/** @param {string} href */
 			const removePrerenderOrigin = (href) => {
@@ -516,7 +528,7 @@ async function prerender({
 				}
 
 				if (hash) {
-					const key = decode_uri(pathname + hash);
+					const key = decode_uri(normalise_hashlink_path(pathname) + hash);
 
 					if (!expected_hashlinks.has(key)) {
 						expected_hashlinks.set(key, new Set());
@@ -553,11 +565,14 @@ async function prerender({
 		const file = output_filename(decoded, is_html);
 		const dest = `${config.outDir}/output/prerendered/${category}/${file}`;
 
-		if (written.has(file)) return;
-
+		// Record the route even if the file was already written — multiple paths can
+		// map to the same file (e.g. `/foo` and `/foo.html`), and which response wins
+		// is timing-dependent, but a route that rendered was still prerendered
 		const encoded_route_id = response.headers.get('x-sveltekit-routeid');
 		const route_id = encoded_route_id != null ? decode_uri(encoded_route_id) : null;
 		if (route_id !== null) prerendered_routes.add(route_id);
+
+		if (written.has(file)) return;
 
 		if (response_type === REDIRECT) {
 			const location = headers['location'];
