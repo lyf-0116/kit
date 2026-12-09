@@ -7,18 +7,26 @@ import (
 
 type interceptingWriter struct {
 	http.ResponseWriter
-	code    int
-	written int64
+	code        int
+	written     int64
+	wroteHeader bool
 }
 
 // WriteHeader may not be explicitly called, so care must be taken to
 // initialize w.code to its default value of http.StatusOK.
 func (w *interceptingWriter) WriteHeader(code int) {
-	w.code = code
+	if !w.wroteHeader {
+		w.code = code
+		w.wroteHeader = true
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *interceptingWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.code = http.StatusOK
+		w.wroteHeader = true
+	}
 	n, err := w.ResponseWriter.Write(p)
 	w.written += int64(n)
 	return n, err

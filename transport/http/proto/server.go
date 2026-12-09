@@ -18,30 +18,42 @@ func EncodeProtoResponse(ctx context.Context, w http.ResponseWriter, pres interf
 	if !ok {
 		return errors.New("response does not implement proto.Message")
 	}
-	w.Header().Set("Content-Type", "application/x-protobuf")
-	if headerer, ok := w.(httptransport.Headerer); ok {
-		for k := range headerer.Headers() {
-			w.Header().Set(k, headerer.Headers().Get(k))
-		}
-	}
 	code := http.StatusOK
 	if sc, ok := pres.(httptransport.StatusCoder); ok {
 		code = sc.StatusCode()
 	}
-	w.WriteHeader(code)
+
 	if code == http.StatusNoContent {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		applyProtoResponseHeaders(w.Header(), pres)
+		w.WriteHeader(code)
 		return nil
 	}
-	if res == nil {
-		return nil
-	}
-	b, err := proto.Marshal(res)
+
+	body, err := proto.Marshal(res)
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(b)
+
+	w.Header().Set("Content-Type", "application/x-protobuf")
+	applyProtoResponseHeaders(w.Header(), pres)
+	w.WriteHeader(code)
+	if res == nil {
+		return nil
+	}
+	_, err = w.Write(body)
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+func applyProtoResponseHeaders(dst http.Header, pres interface{}) {
+	if headerer, ok := pres.(httptransport.Headerer); ok {
+		for key, values := range headerer.Headers() {
+			for _, value := range values {
+				dst.Add(key, value)
+			}
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package jsonrpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 
 	httptransport "github.com/go-kit/kit/transport/http"
+	"github.com/go-kit/kit/transport/internal/errmap"
 	"github.com/go-kit/log"
 )
 
@@ -99,7 +101,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	if s.finalizer != nil {
-		iw := &interceptingWriter{w, http.StatusOK}
+		iw := &interceptingWriter{ResponseWriter: w, code: http.StatusOK}
 		defer func() { s.finalizer(ctx, iw.code, r) }()
 		w = iw
 	}
@@ -171,42 +173,55 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	res.Result = resParams
 
 	w.Header().Set("Content-Type", ContentType)
-	_ = json.NewEncoder(w).Encode(res)
+	var responseBody bytes.Buffer
+	if err := json.NewEncoder(&responseBody).Encode(res); err != nil {
+		s.logger.Log("err", err)
+		s.errorEncoder(ctx, err, w)
+		return
+	}
+	_, _ = w.Write(responseBody.Bytes())
 }
 
 // DefaultErrorEncoder writes the error to the ResponseWriter,
 // as a json-rpc error response, with an InternalError status code.
 // The Error() string of the error will be used as the response error message.
 // If the error implements ErrorCoder, the provided code will be set on the
-// response error.
-// If the error implements Headerer, the given headers will be set.
+// response error. Otherwise, an HTTP StatusCoder value is used as the
+// JSON-RPC code so the same canonical classification is visible across exits.
+// The HTTP status of the JSON-RPC response remains 200. If the error implements
+// Headerer, the given headers will be set.
 func DefaultErrorEncoder(ctx context.Context, err error, w http.ResponseWriter) {
-	w.Header().Set("Content-Type", ContentType)
-	if headerer, ok := err.(httptransport.Headerer); ok {
-		for k := range headerer.Headers() {
-			w.Header().Set(k, headerer.Headers().Get(k))
-		}
-	}
-
 	e := Error{
-		Code:    InternalError,
+		Code:    errmap.JSONRPCCode(err, InternalError),
 		Message: err.Error(),
 	}
-	if sc, ok := err.(ErrorCoder); ok {
-		e.Code = sc.ErrorCode()
-	}
-
-	w.WriteHeader(http.StatusOK)
 
 	var requestID *RequestID
 	if v := ctx.Value(requestIDKey); v != nil {
 		requestID = v.(*RequestID)
 	}
-	_ = json.NewEncoder(w).Encode(Response{
+
+	var responseBody bytes.Buffer
+	if encodeErr := json.NewEncoder(&responseBody).Encode(Response{
 		ID:      requestID,
 		JSONRPC: Version,
 		Error:   &e,
-	})
+	}); encodeErr != nil {
+		w.Header().Set("Content-Type", ContentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","error":{"code":-32603,"message":"Internal JSON-RPC error."}}`+"\n")
+		return
+	}
+
+	w.Header().Set("Content-Type", ContentType)
+	for key, values := range errmap.Headers(err) {
+		for _, value := range values {
+			w.Header().Add(key, value)
+		}
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(responseBody.Bytes())
 }
 
 // ErrorCoder is checked by DefaultErrorEncoder. If an error value implements
@@ -222,12 +237,24 @@ type ErrorCoder interface {
 // can be given the correct status code.
 type interceptingWriter struct {
 	http.ResponseWriter
-	code int
+	code        int
+	wroteHeader bool
 }
 
 // WriteHeader may not be explicitly called, so care must be taken to
 // initialize w.code to its default value of http.StatusOK.
 func (w *interceptingWriter) WriteHeader(code int) {
-	w.code = code
+	if !w.wroteHeader {
+		w.code = code
+		w.wroteHeader = true
+	}
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *interceptingWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.code = http.StatusOK
+		w.wroteHeader = true
+	}
+	return w.ResponseWriter.Write(p)
 }

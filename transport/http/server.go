@@ -1,14 +1,37 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 
 	"github.com/go-kit/kit/endpoint"
 	"github.com/go-kit/kit/transport"
+	"github.com/go-kit/kit/transport/internal/errmap"
 	"github.com/go-kit/log"
 )
+
+var jsonResponseBufferPool = sync.Pool{
+	New: func() interface{} {
+		return new(bytes.Buffer)
+	},
+}
+
+func addHeaders(dst http.Header, src http.Header) {
+	for key, values := range src {
+		for _, value := range values {
+			dst.Add(key, value)
+		}
+	}
+}
+
+func addResponseHeaders(dst http.Header, response interface{}) {
+	if headerer, ok := response.(Headerer); ok {
+		addHeaders(dst, headerer.Headers())
+	}
+}
 
 // Server wraps an endpoint and implements http.Handler.
 type Server struct {
@@ -96,7 +119,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	if len(s.finalizer) > 0 {
-		iw := &interceptingWriter{w, http.StatusOK, 0}
+		iw := &interceptingWriter{ResponseWriter: w, code: http.StatusOK}
 		defer func() {
 			ctx = context.WithValue(ctx, ContextKeyResponseHeaders, iw.Header())
 			ctx = context.WithValue(ctx, ContextKeyResponseSize, iw.written)
@@ -161,23 +184,31 @@ func NopRequestDecoder(ctx context.Context, r *http.Request) (interface{}, error
 // will be applied to the response. If the response implements StatusCoder, the
 // provided StatusCode will be used instead of 200.
 func EncodeJSONResponse(_ context.Context, w http.ResponseWriter, response interface{}) error {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if headerer, ok := response.(Headerer); ok {
-		for k, values := range headerer.Headers() {
-			for _, v := range values {
-				w.Header().Add(k, v)
-			}
-		}
-	}
 	code := http.StatusOK
 	if sc, ok := response.(StatusCoder); ok {
 		code = sc.StatusCode()
 	}
-	w.WriteHeader(code)
+
 	if code == http.StatusNoContent {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		addResponseHeaders(w.Header(), response)
+		w.WriteHeader(code)
 		return nil
 	}
-	return json.NewEncoder(w).Encode(response)
+
+	buffer := jsonResponseBufferPool.Get().(*bytes.Buffer)
+	buffer.Reset()
+	defer jsonResponseBufferPool.Put(buffer)
+
+	if err := json.NewEncoder(buffer).Encode(response); err != nil {
+		return err
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	addResponseHeaders(w.Header(), response)
+	w.WriteHeader(code)
+	_, err := w.Write(buffer.Bytes())
+	return err
 }
 
 // DefaultErrorEncoder writes the error to the ResponseWriter, by default a
@@ -195,16 +226,10 @@ func DefaultErrorEncoder(_ context.Context, err error, w http.ResponseWriter) {
 		}
 	}
 	w.Header().Set("Content-Type", contentType)
-	if headerer, ok := err.(Headerer); ok {
-		for k, values := range headerer.Headers() {
-			for _, v := range values {
-				w.Header().Add(k, v)
-			}
-		}
-	}
+	addHeaders(w.Header(), errmap.Headers(err))
 	code := http.StatusInternalServerError
-	if sc, ok := err.(StatusCoder); ok {
-		code = sc.StatusCode()
+	if statusCode, ok := errmap.HTTPStatus(err); ok {
+		code = statusCode
 	}
 	w.WriteHeader(code)
 	w.Write(body)

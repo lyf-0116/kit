@@ -2,12 +2,14 @@ package grpc
 
 import (
 	"context"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/go-kit/kit/endpoint"
 	"github.com/go-kit/kit/transport"
+	"github.com/go-kit/kit/transport/internal/errmap"
 	"github.com/go-kit/log"
 )
 
@@ -114,14 +116,12 @@ func (s Server) ServeGRPC(ctx context.Context, req interface{}) (retctx context.
 
 	request, err = s.dec(ctx, req)
 	if err != nil {
-		s.errorHandler.Handle(ctx, err)
-		return ctx, nil, err
+		return ctx, nil, s.handleError(ctx, err)
 	}
 
 	response, err = s.e(ctx, request)
 	if err != nil {
-		s.errorHandler.Handle(ctx, err)
-		return ctx, nil, err
+		return ctx, nil, s.handleError(ctx, err)
 	}
 
 	var mdHeader, mdTrailer metadata.MD
@@ -131,25 +131,82 @@ func (s Server) ServeGRPC(ctx context.Context, req interface{}) (retctx context.
 
 	grpcResp, err = s.enc(ctx, response)
 	if err != nil {
-		s.errorHandler.Handle(ctx, err)
-		return ctx, nil, err
+		return ctx, nil, s.handleError(ctx, err)
 	}
 
 	if len(mdHeader) > 0 {
 		if err = grpc.SendHeader(ctx, mdHeader); err != nil {
 			s.errorHandler.Handle(ctx, err)
-			return ctx, nil, err
+			return ctx, nil, s.handleError(ctx, err)
 		}
 	}
 
 	if len(mdTrailer) > 0 {
 		if err = grpc.SetTrailer(ctx, mdTrailer); err != nil {
 			s.errorHandler.Handle(ctx, err)
-			return ctx, nil, err
+			return ctx, nil, s.handleError(ctx, err)
 		}
 	}
 
 	return ctx, grpcResp, nil
+}
+
+func (s Server) handleError(ctx context.Context, err error) error {
+	s.errorHandler.Handle(ctx, err)
+	if md := errorMetadata(err); md.Len() > 0 {
+		if sendErr := grpc.SendHeader(ctx, md); sendErr != nil {
+			s.errorHandler.Handle(ctx, sendErr)
+		}
+	}
+	return errmap.AsGRPCError(err)
+}
+
+func errorMetadata(err error) metadata.MD {
+	headers := errmap.Headers(err)
+	if len(headers) == 0 {
+		return nil
+	}
+	md := metadata.MD{}
+	for key, values := range headers {
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !validMetadataKey(key) || isReservedMetadataKey(key) {
+			continue
+		}
+		for _, value := range values {
+			md.Append(key, value)
+		}
+	}
+	if md.Len() == 0 {
+		return nil
+	}
+	return md
+}
+
+func validMetadataKey(key string) bool {
+	if key == "" || strings.HasPrefix(key, "grpc-") {
+		return false
+	}
+	for _, r := range key {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+		case r == '-' || r == '_' || r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isReservedMetadataKey(key string) bool {
+	switch key {
+	case "content-type", "content-length", "connection", "transfer-encoding",
+		"keep-alive", "upgrade", "host", "date", "server", "te", "trailer",
+		"proxy-connection", "proxy-authorization":
+		return true
+	default:
+		return false
+	}
 }
 
 // ServerFinalizerFunc can be used to perform work at the end of an gRPC
